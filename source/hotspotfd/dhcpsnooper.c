@@ -538,7 +538,7 @@ static int snoop_addRelayAgentOptions(struct dhcp_packet *packet, unsigned lengt
 
             } else if (*option == DHO_DHCP_AGENT_OPTIONS) {
 
-                if (!bDHCP) {
+                if (!bDHCP && agent_relay_mode != forward_and_replace) {
                     next_option = option + option[1] + 2;
                     if (next_option > end) {
                         bNext = 1;
@@ -584,13 +584,21 @@ static int snoop_addRelayAgentOptions(struct dhcp_packet *packet, unsigned lengt
 			    case discard:
 					return (0);
 			    case forward_and_replace:
-			    	snooper_dbg("Skipping Client relay agent option['%d']\n", *option);
-			    	break;
 			    default:
 					break;
 				}
 
-                option += option[1] + 2;
+                /* The client may send option 82 before option 53: drop it
+                   wherever it is, so that only the snooper's own is relayed. */
+                next_option = option + option[1] + 2;
+                if (next_option > end) {
+                    bNext = 1;
+                    bDHCP = 0;
+                    length = 0;
+                } else {
+                    snooper_dbg("Skipping Client relay agent option['%d']\n", *option);
+                    option = next_option;
+                }
 
             } else {
 			skip:
