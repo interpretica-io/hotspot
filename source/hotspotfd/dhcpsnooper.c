@@ -1223,6 +1223,26 @@ static long calculate_elapsed_time(struct timespec start) {
     return (now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000;
 }
 
+
+/* The type in option 53 of a DHCP message, wherever the option sits, or 0. */
+static unsigned char snoop_getMessageType(const unsigned char *pktData, int len)
+{
+    const unsigned char *op = pktData + kSnoop_DHCP_Option53_Offset - 2;
+    const unsigned char *end = pktData + len;
+
+    while (op < end && *op != DHO_END) {
+        if (*op == DHO_PAD) {
+            op++;
+            continue;
+        }
+        if (op + 1 >= end || op + 2 + op[1] > end)
+            return 0;
+        if (*op == DHO_DHCP_MESSAGE_TYPE && op[1] >= 1)
+            return op[2];
+        op += 2 + op[1];
+    }
+    return 0;
+}
 static int snoop_packetHandler(struct nfq_q_handle * myQueue, struct nfgenmsg *msg,struct nfq_data *pkt, void *cbData) 
 {
     UNREFERENCED_PARAMETER(msg);
@@ -1236,6 +1256,7 @@ static int snoop_packetHandler(struct nfq_q_handle * myQueue, struct nfgenmsg *m
 	errno_t rc = -1;
     int new_data_len;
     unsigned char * pktData = NULL;
+    unsigned char msg_type;
     struct iphdr *iph = NULL;
     /* Coverity Fix CID: 74885 UnInit var */
     char ipv4_addr[INET_ADDRSTRLEN] = {0};
@@ -1259,6 +1280,7 @@ static int snoop_packetHandler(struct nfq_q_handle * myQueue, struct nfgenmsg *m
         msg_debug("Packet of %d bytes is too short for DHCP, not changed\n", len);
         return nfq_set_verdict(myQueue, queue_id, NF_ACCEPT, 0, NULL);
     }
+    msg_type = snoop_getMessageType(pktData, len);
 		
 
     if(gSnoopDebugEnabled) {
@@ -1281,10 +1303,10 @@ static int snoop_packetHandler(struct nfq_q_handle * myQueue, struct nfgenmsg *m
             printf("\n");
         }
     
-        printf("%s:%d>  pktData[%d]: %02x\n", __FUNCTION__, __LINE__,  
-               kSnoop_DHCP_Option53_Offset, pktData[kSnoop_DHCP_Option53_Offset]);
+        printf("%s:%d>  DHCP message type: %02x\n", __FUNCTION__, __LINE__,
+               msg_type);
     
-        switch (pktData[kSnoop_DHCP_Option53_Offset]) {
+        switch (msg_type) {
         
         case kSnoop_DHCP_Discover:
             printf("%s:%d>  DHCP Discover\n", __FUNCTION__, __LINE__);
@@ -1302,7 +1324,7 @@ static int snoop_packetHandler(struct nfq_q_handle * myQueue, struct nfgenmsg *m
             printf("%s:%d>  DHCP Release\n", __FUNCTION__, __LINE__);
             break;
         default:
-        	printf("%s:%d>  DHCP message['%d'] not supported! \n", __FUNCTION__, __LINE__, pktData[kSnoop_DHCP_Option53_Offset]);
+        	printf("%s:%d>  DHCP message['%d'] not supported! \n", __FUNCTION__, __LINE__, msg_type);
         	break;
         }
     }
@@ -1310,7 +1332,6 @@ static int snoop_packetHandler(struct nfq_q_handle * myQueue, struct nfgenmsg *m
     char mac_str[18];
     snprintf(mac_str, sizeof(mac_str), "%02x:%02x:%02x:%02x:%02x:%02x", 
                 pktData[56], pktData[57], pktData[58], pktData[59], pktData[60], pktData[61]);
-    unsigned char msg_type = pktData[kSnoop_DHCP_Option53_Offset];
     bool client_msg = msg_type == kSnoop_DHCP_Discover || msg_type == kSnoop_DHCP_Request ||
                       msg_type == kSnoop_DHCP_Decline || msg_type == kSnoop_DHCP_Release ||
                       msg_type == kSnoop_DHCP_Inform;
@@ -1361,8 +1382,8 @@ static int snoop_packetHandler(struct nfq_q_handle * myQueue, struct nfgenmsg *m
         }
     }
     // If gSnoopEnable is not set then just send the packet out
-    if (((pktData[kSnoop_DHCP_Option53_Offset] == kSnoop_DHCP_Request) || (pktData[kSnoop_DHCP_Option53_Offset] == kSnoop_DHCP_Discover) ||
-         (pktData[kSnoop_DHCP_Option53_Offset] == kSnoop_DHCP_Decline) || (pktData[kSnoop_DHCP_Option53_Offset] == kSnoop_DHCP_Release) || (pktData[kSnoop_DHCP_Option53_Offset] == kSnoop_DHCP_Inform))
+    if (((msg_type == kSnoop_DHCP_Request) || (msg_type == kSnoop_DHCP_Discover) ||
+         (msg_type == kSnoop_DHCP_Decline) || (msg_type == kSnoop_DHCP_Release) || (msg_type == kSnoop_DHCP_Inform))
         && gSnoopEnable && (gSnoopCircuitEnabled || gSnoopRemoteEnabled)) {
 #if defined (AMENITIES_NETWORK_ENABLED)
         int iIndex = -1;
@@ -1378,7 +1399,7 @@ static int snoop_packetHandler(struct nfq_q_handle * myQueue, struct nfgenmsg *m
         else
 #endif
 
-        if(state != NULL && pktData[kSnoop_DHCP_Option53_Offset] == kSnoop_DHCP_Discover)
+        if(state != NULL && msg_type == kSnoop_DHCP_Discover)
         {
             msg_debug("%s:%d>  DHCP Discover\n", __FUNCTION__, __LINE__);
             if (!state->timer_running) {
@@ -1391,7 +1412,7 @@ static int snoop_packetHandler(struct nfq_q_handle * myQueue, struct nfgenmsg *m
                 state->dhcp_ack = false;
             } 
         }
-        if(state !=NULL && pktData[kSnoop_DHCP_Option53_Offset] == kSnoop_DHCP_Request)
+        if(state !=NULL && msg_type == kSnoop_DHCP_Request)
         {
             msg_debug("%s:%d>  DHCP Request\n", __FUNCTION__, __LINE__);
             state->dhcp_request = true;
@@ -1471,7 +1492,7 @@ static int snoop_packetHandler(struct nfq_q_handle * myQueue, struct nfgenmsg *m
 
         snoop_log();
 
-		if (pktData[kSnoop_DHCP_Option53_Offset] == kSnoop_DHCP_Inform) 
+		if (msg_type == kSnoop_DHCP_Inform) 
 		{
 			inet_ntop(AF_INET, &(pktData[40]), ipv4_addr, INET_ADDRSTRLEN);
             #if defined (AMENITIES_NETWORK_ENABLED)
@@ -1495,7 +1516,7 @@ static int snoop_packetHandler(struct nfq_q_handle * myQueue, struct nfgenmsg *m
 		    }
 		}
 
-		if( pktData[kSnoop_DHCP_Option53_Offset] == kSnoop_DHCP_Release) 
+		if( msg_type == kSnoop_DHCP_Release) 
 		{
             snoop_RemoveClientListEntry(gRemote_id); //Remote id is already initialized
         }
@@ -1503,15 +1524,15 @@ static int snoop_packetHandler(struct nfq_q_handle * myQueue, struct nfgenmsg *m
 
     } else {
 
-        if ( (pktData[kSnoop_DHCP_Option53_Offset] == kSnoop_DHCP_Offer) ||
-		 	 (pktData[kSnoop_DHCP_Option53_Offset] == kSnoop_DHCP_ACK))
+        if ( (msg_type == kSnoop_DHCP_Offer) ||
+		 	 (msg_type == kSnoop_DHCP_ACK))
 	{
-            if(state != NULL && pktData[kSnoop_DHCP_Option53_Offset] == kSnoop_DHCP_Offer)
+            if(state != NULL && msg_type == kSnoop_DHCP_Offer)
             {
                 msg_debug("%s:%d>  DHCP Offer\n", __FUNCTION__, __LINE__);
                 state->dhcp_offer = true;
             }
-            else if(state != NULL && pktData[kSnoop_DHCP_Option53_Offset] == kSnoop_DHCP_ACK)
+            else if(state != NULL && msg_type == kSnoop_DHCP_ACK)
             {
                 msg_debug("%s:%d>  DHCP ACK\n", __FUNCTION__, __LINE__);
                 memset(state->ipv4_addr, 0, sizeof(state->ipv4_addr));
@@ -1528,7 +1549,7 @@ static int snoop_packetHandler(struct nfq_q_handle * myQueue, struct nfgenmsg *m
                 state->dhcp_discover = state->dhcp_request = state->dhcp_offer = state->dhcp_ack = false;
                 remove_client_state(mac_str);
             }
-            msg_debug("%s:%d>  DHCP Offer / DHCP Ack:%d received from server \n", __FUNCTION__, __LINE__, pktData[kSnoop_DHCP_Option53_Offset]);
+            msg_debug("%s:%d>  DHCP Offer / DHCP Ack:%d received from server \n", __FUNCTION__, __LINE__, msg_type);
 			new_data_len = snoop_removeRelayAgentOptions((struct dhcp_packet *)&pktData[kSnoop_DHCP_Options_Start], len, queue_number);
 
             // Copy client MAC address
@@ -1594,7 +1615,7 @@ static int snoop_packetHandler(struct nfq_q_handle * myQueue, struct nfgenmsg *m
 
 	        msg_debug("Number of captured packets: %d\n", ++gSnoopNumCapturedPackets);
 
-			if( pktData[kSnoop_DHCP_Option53_Offset] == kSnoop_DHCP_ACK) 
+			if( msg_type == kSnoop_DHCP_ACK) 
 			{
                 #if defined (AMENITIES_NETWORK_ENABLED)
                 int iIndex = -1;
